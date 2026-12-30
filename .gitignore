@@ -1,0 +1,6 @@
+work/
+notes/
+__pycache__/
+lab/wphtml/
+lab/plugin/
+*.log
