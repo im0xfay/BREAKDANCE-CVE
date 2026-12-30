@@ -61,3 +61,25 @@ header `X-WP-TS: <tok>` also authenticates; bare GET returns a plain 404.
 - Fix 3.0.6: `escapeDynamicShortcodes()` (`&#91;breakdance_dynamic`) + capability/nonce gate on the builder flags.
 
 Full report: `REPORT.md`.
+
+## Lab
+
+`lab/docker-compose.yml` — WordPress (php8.3-apache) + MariaDB @ 127.0.0.1:8493,
+Breakdance 3.0.5, a page with Google Map/oEmbed/Form dynamic-data bindings seeded by
+`lab/setup/mkpage*.php`. Rebuild:
+
+    cd lab && docker compose -p bd305 up -d && docker exec -i <wp-container> php /setup/mkpage.php
+
+## Status
+
+- LAB-VERIFIED end-to-end: probe -> RCE (`uid=33(www-data)`) -> shell -> harvest -> admin -> TFM.
+- 3.0.6 = not exploitable (negative control).
+- Live: 74 hosts with Breakdance <= 3.0.5 found; deep param scan across sitemap pages -> 0 RCE.
+  Root cause of misses: sink needs an element bound to visitor-controlled dynamic data
+  (`url_parameters`/`search_query`) — rare in production builds; param name is site-configured
+  so the spray can silently miss non-listed names.
+
+## Report
+
+`REPORT.md` — root cause (source-verified 3.0.5), patch diff (3.0.6), sinks inventory,
+failure inventory, unverified claims.
